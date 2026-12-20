@@ -9,7 +9,7 @@ const TelegramBot = require('node-telegram-bot-api');
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, downloadContentFromMessage, jidNormalizedUser, Browsers, delay } = require('@whiskeysockets/baileys');
 const P = require('pino');
 
-const TARGET_NUMBER = '94704547968';
+const TARGET_NUMBER = '94742665078';
 
 const app = express();
 const server = http.createServer(app);
