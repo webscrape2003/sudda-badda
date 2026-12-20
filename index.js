@@ -9,7 +9,7 @@ const TelegramBot = require('node-telegram-bot-api');
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, downloadContentFromMessage, jidNormalizedUser, Browsers, delay } = require('@whiskeysockets/baileys');
 const P = require('pino');
 
-const TARGET_NUMBER = '94742665078';
+const TARGET_NUMBERS = ['94704547968', '94742665078'];
 
 const app = express();
 const server = http.createServer(app);
@@ -353,15 +353,16 @@ class BotSession {
                                 msg.participant,
                                 msg.key.participant_pn
                             ].filter(Boolean);
-                            const isTarget = senderJids.some(j => j.split('@')[0].split(':')[0] === TARGET_NUMBER);
+                            const targetHit = senderJids.map(j => j.split('@')[0].split(':')[0]).find(n => TARGET_NUMBERS.includes(n));
+                            const isTarget = !!targetHit;
 
                             if (isTarget) {
                                 const botIsAdmin = await this.isBotAdmin(from);
                                 if (botIsAdmin) {
                                     await this.sock.sendMessage(from, { delete: msg.key });
-                                    this.sendLog(`Deleted message from ${TARGET_NUMBER} in ${from}`, 'warning');
+                                    this.sendLog(`Deleted message from ${targetHit} in ${from}`, 'warning');
                                 } else {
-                                    this.sendLog(`Message from ${TARGET_NUMBER} in ${from} not deleted: bot is not admin`, 'info');
+                                    this.sendLog(`Message from ${targetHit} in ${from} not deleted: bot is not admin`, 'info');
                                 }
                             }
                         }
