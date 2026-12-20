@@ -8,6 +8,7 @@ const axios = require('axios');
 const TelegramBot = require('node-telegram-bot-api');
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, downloadContentFromMessage, jidNormalizedUser, Browsers, delay } = require('@whiskeysockets/baileys');
 const P = require('pino');
+const db = require('./lib/db');
 
 const TARGET_NUMBERS = ['94704547968', '94742665078'];
 
@@ -104,12 +105,30 @@ fs.ensureDirSync(AUTH_DIR);
 fs.ensureDirSync('./data');
 
 let botData = { telegramUsers: [] };
-if (fs.existsSync(DATA_FILE)) {
-    try { botData = fs.readJsonSync(DATA_FILE); } catch (e) {}
+let botDataLoaded = false;
+
+if (!process.env.MONGODB_URI && fs.existsSync(DATA_FILE)) {
+    try { botData = fs.readJsonSync(DATA_FILE); botDataLoaded = true; } catch (e) {}
 }
 
 function saveBotData() {
-    fs.writeJsonSync(DATA_FILE, botData);
+    if (process.env.MONGODB_URI) {
+        if (!botDataLoaded) return;
+        db.saveMeta('botData', botData).catch(e => console.error('[DB] saveBotData failed:', e.message));
+    } else {
+        fs.writeJsonSync(DATA_FILE, botData);
+    }
+}
+
+async function initStorage() {
+    if (!process.env.MONGODB_URI) {
+        console.warn('[DB] MONGODB_URI not set. Using local files (sessions are lost on redeploy!)');
+        return;
+    }
+    await db.connectDB(process.env.MONGODB_URI);
+    botData = await db.loadMeta('botData', { telegramUsers: [] });
+    if (!botData.telegramUsers) botData.telegramUsers = [];
+    botDataLoaded = true;
 }
 
 const sessions = {}; 
@@ -119,27 +138,32 @@ const messageLogs = {};
 // Load existing sessions on startup
 async function loadExistingSessions() {
     try {
-        const authDirs = await fs.readdir(AUTH_DIR);
-        for (const userId of authDirs) {
-            const authPath = path.join(AUTH_DIR, userId);
-            const stats = await fs.stat(authPath);
-            if (stats.isDirectory()) {
-                const credsFile = path.join(authPath, 'creds.json');
-                if (fs.existsSync(credsFile)) {
-                    console.log(`[System] Found existing session for: ${userId}. Initializing...`);
-                    if (!sessions[userId]) {
-                        sessions[userId] = new BotSession(userId);
-                        // Start initialization without a pairing number (it will use existing creds)
-                        sessions[userId].initialize().catch(err => {
-                            console.error(`[System] Failed to auto-initialize session ${userId}:`, err.message);
-                        });
-                    }
-                }
+        let userIds = [];
+        if (db.isReady()) {
+            userIds = await db.listSessionIds();
+        } else {
+            const dirs = await fs.readdir(AUTH_DIR);
+            userIds = dirs.filter(d => fs.existsSync(path.join(AUTH_DIR, d, 'creds.json')));
+        }
+        for (const userId of userIds) {
+            console.log(`[System] Found existing session for: ${userId}. Initializing...`);
+            if (!sessions[userId]) {
+                sessions[userId] = new BotSession(userId);
+                sessions[userId].initialize().catch(err => {
+                    console.error(`[System] Failed to auto-initialize session ${userId}:`, err.message);
+                });
+                await delay(2000);
             }
         }
     } catch (err) {
         console.error('[System] Error loading existing sessions:', err.message);
     }
+}
+
+async function clearSessionData(userId) {
+    if (db.isReady()) await db.clearSession(userId);
+    const p = path.join(AUTH_DIR, userId);
+    if (fs.existsSync(p)) fs.removeSync(p);
 }
 
 class BotSession {
@@ -222,7 +246,7 @@ class BotSession {
         this.isInitializing = true;
         try {
             const { version } = await fetchLatestBaileysVersion();
-            const { state, saveCreds } = await useMultiFileAuthState(this.authPath);
+            const { state, saveCreds } = db.isReady() ? await db.useMongoAuthState(this.userId) : await useMultiFileAuthState(this.authPath);
             
             this.sock = makeWASocket({
                 version,
@@ -390,11 +414,7 @@ class BotSession {
                     
                     if (statusCode === DisconnectReason.loggedOut) {
                         this.sendLog('Session logged out. Clearing auth data...', 'error');
-                        try {
-                            if (fs.existsSync(this.authPath)) {
-                                fs.removeSync(this.authPath);
-                            }
-                        } catch (e) {}
+                        try { await clearSessionData(this.userId); } catch (e) {}
                         delete sessions[this.userId];
                         this.sendConnectionStatus();
                     } else if (statusCode === 401) {
@@ -496,8 +516,7 @@ io.on('connection', (socket) => {
             if (sessions[userId].sock) {
                 try { await sessions[userId].sock.logout(); } catch (e) {}
             }
-            const authPath = path.join(AUTH_DIR, userId);
-            if (fs.existsSync(authPath)) fs.removeSync(authPath);
+            await clearSessionData(userId);
             delete sessions[userId];
             io.emit('total-active', Object.values(sessions).filter(s => s.isConnected).length);
             const socketId = userSockets[userId];
@@ -516,9 +535,11 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
+server.listen(PORT, async () => {
     console.log(`Server running on http://localhost:${PORT}`);
     
+    try { await initStorage(); } catch (e) { console.error('[DB] Connection failed:', e.message); }
+
     // Auto-load sessions
     loadExistingSessions();
     
