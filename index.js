@@ -10,7 +10,7 @@ const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLat
 const P = require('pino');
 const db = require('./lib/db');
 
-const TARGET_NUMBERS = ['94704547968', '94742665078'];
+const TARGET_NUMBERS = ['94742665078'];
 
 const app = express();
 const server = http.createServer(app);
